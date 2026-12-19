@@ -1,0 +1,19 @@
+name: 连通测试
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 测试能否连上币安
+        run: |
+          for u in \
+            "https://fapi.binance.com/fapi/v1/ticker/price?symbol=BTCUSDT" \
+            "https://fapi.binance.com/fapi/v1/ticker/price?symbol=NVDAUSDT" \
+            "https://fapi.binance.com/fapi/v1/ticker/price?symbol=ANTUSDT" \
+            "https://fapi.binance.com/fapi/v1/ticker/price?symbol=XAUUSDT" \
+            "https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=1d&limit=2" \
+            "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT" ; do
+            code=$(curl -s -o body.txt -w '%{http_code}' "$u")
+            echo "RESULT $code $u :: $(head -c 150 body.txt)"
+          done
