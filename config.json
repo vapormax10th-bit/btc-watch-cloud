@@ -1,0 +1,110 @@
+{
+  "cooldown_minutes": 30,
+  "default_fast_move_pct_1h": 3.0,
+  "symbols": [
+    {
+      "name": "BTC",
+      "source": "yahoo",
+      "ticker": "BTC-USD",
+      "fast_move_pct_1h": 3.0,
+      "levels": [
+        {
+          "price": 40800,
+          "name": "12-05 前低 / 模拟抄底观察位"
+        },
+        {
+          "price": 45700,
+          "name": "日线 EMA7 附近"
+        },
+        {
+          "price": 51100,
+          "name": "12-09 前高 / 结构突破位"
+        }
+      ]
+    },
+    {
+      "name": "ETH",
+      "source": "yahoo",
+      "ticker": "ETH-USD",
+      "fast_move_pct_1h": 4,
+      "levels": [
+        {
+          "price": 1242,
+          "name": "20日低"
+        },
+        {
+          "price": 1410,
+          "name": "日线 EMA7 附近"
+        },
+        {
+          "price": 1755,
+          "name": "20日高"
+        }
+      ]
+    },
+    {
+      "name": "NVDA（美股）",
+      "source": "yahoo",
+      "ticker": "NVDA",
+      "fast_move_pct_1h": 3,
+      "levels": [
+        {
+          "price": 118.3,
+          "name": "20日低"
+        },
+        {
+          "price": 125,
+          "name": "日线 EMA7 附近"
+        },
+        {
+          "price": 161,
+          "name": "20日高"
+        }
+      ]
+    },
+    {
+      "name": "ANT（美股 Anthropic）",
+      "source": "yahoo",
+      "ticker": "ANT",
+      "fast_move_pct_1h": 5,
+      "levels": [
+        {
+          "price": 135.4,
+          "name": "20日高（12-17）"
+        },
+        {
+          "price": 132.2,
+          "name": "突破回踩位"
+        },
+        {
+          "price": 125,
+          "name": "日线 EMA7 附近"
+        }
+      ]
+    },
+    {
+      "name": "黄金（COMEX 期货）",
+      "source": "yahoo",
+      "ticker": "GC=F",
+      "fast_move_pct_1h": 1.5,
+      "levels": [
+        {
+          "price": 3857.6,
+          "name": "20日高（12-09）"
+        },
+        {
+          "price": 3732.5,
+          "name": "日线 EMA25 附近"
+        },
+        {
+          "price": 3705,
+          "name": "日线 EMA7 附近"
+        },
+        {
+          "price": 3565,
+          "name": "20日低（11-27）"
+        }
+      ]
+    }
+  ]
+}

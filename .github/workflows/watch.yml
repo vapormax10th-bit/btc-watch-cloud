@@ -1,0 +1,56 @@
+name: 云端盯盘
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'     # 每 5 分钟（GitHub 高峰时可能推迟 5-15 分钟）
+  workflow_dispatch:
+    inputs:
+      test_tg:
+        description: '发一条测试消息到 Telegram'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write              # 只用于每 20 天提交一次“保活”，防止 GitHub 停掉定时任务
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 读取上次的状态
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: 检查行情
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TEST_TG: ${{ inputs.test_tg && '1' || '0' }}
+        run: python3 check.py
+
+      - name: 保存状态
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: state-${{ github.run_id }}
+
+      - name: 保活（每 20 天提交一次）
+        run: |
+          last=$(git log -1 --format=%ct -- keepalive.txt 2>/dev/null)
+          if [ $(( $(date +%s) - ${last:-0} )) -gt 1728000 ]; then
+            date -u > keepalive.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add keepalive.txt && git commit -m "保活 $(date -u +%F)" && git push
+          fi

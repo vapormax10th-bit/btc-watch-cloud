@@ -1,0 +1,119 @@
+"""云端盯盘（GitHub 定时运行，每 5 分钟一次）
+- 全部用 Yahoo Finance 公开行情（BTC-USD、ETH-USD、NVDA、ANT、黄金 GC=F）
+- 关键位穿越（看两次运行之间的 1 分钟K线最高/最低，不会漏掉中间的穿越）、1 小时急涨急跌
+- 报警发 Telegram，前面标 [云端]；同一报警 30 分钟内只发一次
+只用 Python 标准库。TG_TOKEN / TG_CHAT_ID 来自仓库 Secrets。
+"""
+import json, os, time, urllib.parse, urllib.request
+from datetime import datetime, timezone, timedelta
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(HERE, "state", "state.json")
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+
+def get_json(url):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def bars_binance(sym):
+    rows = get_json(f"https://data-api.binance.vision/api/v3/klines?symbol={sym}&interval=1m&limit=90")
+    return [(r[0] // 1000, float(r[1]), float(r[2]), float(r[3]), float(r[4])) for r in rows]
+
+
+def bars_yahoo(sym):
+    q = urllib.parse.quote(sym)
+    d = get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{q}?interval=1m&range=1d&includePrePost=true")
+    r = d["chart"]["result"][0]
+    ts, qt = r.get("timestamp") or [], r["indicators"]["quote"][0]
+    out = []
+    for i, t in enumerate(ts):
+        o, h, l, c = qt["open"][i], qt["high"][i], qt["low"][i], qt["close"][i]
+        if None not in (o, h, l, c):
+            out.append((t, o, h, l, c))
+    return out
+
+
+def fmt(p):
+    return f"{p:,.1f}" if p >= 1000 else f"{p:,.2f}"
+
+
+def tg(text):
+    tok, chat = os.environ.get("TG_TOKEN"), os.environ.get("TG_CHAT_ID")
+    print("ALERT:", text)
+    if not tok or not chat:
+        print("（没设 TG_TOKEN / TG_CHAT_ID，只打印不发送）")
+        return
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+    urllib.request.urlopen(urllib.request.Request(f"https://api.telegram.org/bot{tok}/sendMessage", data=data), timeout=15)
+
+
+def main():
+    cfg = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+    try:
+        st = json.load(open(STATE, encoding="utf-8"))
+    except Exception:
+        st = {}
+    st.setdefault("last", {}); st.setdefault("cool", {})
+    now = time.time()
+    cool_s = cfg.get("cooldown_minutes", 30) * 60
+    bj = datetime.now(timezone(timedelta(hours=8))).strftime("%m-%d %H:%M")
+
+    def alert(key, text):
+        if now - st["cool"].get(key, 0) < cool_s:
+            print("冷却中，跳过:", text)
+            return
+        st["cool"][key] = now
+        tg(f"[云端] {text}（北京时间 {bj}）")
+
+    for s in cfg["symbols"]:
+        name, tk = s["name"], s["ticker"]
+        try:
+            bars = bars_binance(tk) if s["source"] == "binance" else bars_yahoo(tk)
+        except Exception as e:
+            print(f"{name} 取数失败: {e}")
+            continue
+        if not bars:
+            print(f"{name} 没有数据（休市？）")
+            continue
+        t_last, p = bars[-1][0], bars[-1][4]
+        fresh = now - t_last < 15 * 60  # 最新一根在 15 分钟内，才算在交易
+        prev = st["last"].get(tk)  # {"p": 上次价格, "t": 上次检查时间}
+        print(f"{name}: {fmt(p)}  {'交易中' if fresh else '休市/无新数据'}")
+
+        # 关键位：用上次检查之后的 1 分钟K线最高/最低判断
+        if prev and fresh:
+            since = [b for b in bars if b[0] >= prev["t"] - 60] or bars[-1:]
+            hi, lo = max(b[2] for b in since), min(b[3] for b in since)
+            for lv in s.get("levels", []):
+                x = lv["price"]
+                if prev["p"] < x <= hi:
+                    alert(f"{tk}|{x}", f"{name} 向上突破 {fmt(x)}（{lv.get('name', '')}），现价 {fmt(p)}")
+                elif prev["p"] > x >= lo:
+                    alert(f"{tk}|{x}", f"{name} 向下跌破 {fmt(x)}（{lv.get('name', '')}），现价 {fmt(p)}")
+
+        # 1 小时急涨急跌
+        if fresh:
+            hour = [b for b in bars if b[0] >= t_last - 3600]
+            if len(hour) >= 30:
+                p0 = hour[0][1]
+                chg = (p - p0) / p0 * 100
+                th = s.get("fast_move_pct_1h", cfg.get("default_fast_move_pct_1h", 3.0))
+                if abs(chg) >= th:
+                    alert(f"{tk}|fast{'up' if chg > 0 else 'dn'}",
+                          f"{name} 1小时{'急涨' if chg > 0 else '急跌'} {chg:+.2f}%（{fmt(p0)} → {fmt(p)}）")
+
+        if fresh or not prev:
+            st["last"][tk] = {"p": p, "t": t_last}
+
+    st["cool"] = {k: v for k, v in st["cool"].items() if now - v < 86400}
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    json.dump(st, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
+if __name__ == "__main__":
+    if os.environ.get("TEST_TG") == "1":
+        tg("[云端] ✅ 云端盯盘已连上 Telegram。之后每 5 分钟检查一次关键位和急涨急跌。")
+    main()
