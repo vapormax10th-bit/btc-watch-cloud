@@ -1,8 +1,10 @@
 name: 云端盯盘
 
+# 每轮连续跑约 5.5 小时、每分钟查一次，结束时自己接上下一轮。
+# 下面的定时任务只是备用：万一链条断了（GitHub 偶尔不准时），它会把盯盘重新拉起来。
 on:
   schedule:
-    - cron: '*/5 * * * *'     # 每 5 分钟（GitHub 高峰时可能推迟 5-15 分钟）
+    - cron: '7 * * * *'
   workflow_dispatch:
     inputs:
       test_tg:
@@ -11,16 +13,17 @@ on:
         default: false
 
 permissions:
-  contents: write              # 只用于每 20 天提交一次“保活”，防止 GitHub 停掉定时任务
+  contents: write              # 每 20 天提交一次“保活”，防止 GitHub 停掉定时任务
+  actions: write               # 一轮结束时自动启动下一轮
 
 concurrency:
   group: watch
-  cancel-in-progress: false
+  cancel-in-progress: false    # 正在跑的那轮不打断，新的排队等它结束
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
 
@@ -31,12 +34,12 @@ jobs:
           key: state-${{ github.run_id }}
           restore-keys: state-
 
-      - name: 检查行情
+      - name: 盯盘（每分钟一次，约 5.5 小时）
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TEST_TG: ${{ inputs.test_tg && '1' || '0' }}
-        run: python3 check.py
+        run: python3 check.py --loop 330
 
       - name: 保存状态
         if: always()
@@ -44,6 +47,12 @@ jobs:
         with:
           path: state
           key: state-${{ github.run_id }}
+
+      - name: 接上下一轮
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run watch.yml --ref ${{ github.ref_name }}
 
       - name: 保活（每 20 天提交一次）
         run: |

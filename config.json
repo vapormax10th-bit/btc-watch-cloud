@@ -66,7 +66,7 @@
       "name": "ANT（美股 Anthropic）",
       "source": "yahoo",
       "ticker": "ANT",
-      "fast_move_pct_1h": 5,
+      "fast_move_pct_1h": 3,
       "levels": [
         {
           "price": 156.0,
