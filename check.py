@@ -1,7 +1,7 @@
 """云端盯盘（GitHub Actions 上运行，每分钟检查一次）
 - 全部用 Yahoo Finance 公开行情（BTC-USD、ETH-USD、NVDA、ANT、黄金 GC=F）
-- 关键位穿越（看两次运行之间的 1 分钟K线最高/最低，不会漏掉中间的穿越）、1 小时急涨急跌
-- 报警发 Telegram，前面标 [云端]；同一报警 30 分钟内只发一次
+- 关键位穿越（每分钟比较收盘价）、1 小时急涨急跌
+- 报警发 Telegram，前面标 [云端]；同一关键位 4 小时内只报一次（价格离开该线 1% 以上再回来才算新信号），急涨急跌 30 分钟内只报一次
 - 每次启动后连续跑约 5.5 小时、每分钟查一次（python3 check.py --loop 330），结束后由工作流自动接上下一轮
 只用 Python 标准库。TG_TOKEN / TG_CHAT_ID 来自仓库 Secrets。
 """
@@ -10,6 +10,8 @@ from datetime import datetime, timezone, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state", "state.json")
+LEVEL_LOCK_H = 4     # 同一关键位报过后，4 小时内不重复报
+REARM_PCT = 1.0      # ……除非价格先离开这条线 1% 以上，再回来才算新信号
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 
@@ -63,7 +65,7 @@ def load_state():
         st = json.load(open(STATE, encoding="utf-8"))
     except Exception:
         st = {}
-    st.setdefault("last", {}); st.setdefault("cool", {})
+    st.setdefault("last", {}); st.setdefault("cool", {}); st.setdefault("lv", {})
     return st
 
 
@@ -97,16 +99,26 @@ def check_once(st):
             prev = None  # 上次检查太久以前（停过机/休市），不拿旧价格比，免得报出过时的“突破”
         print(f"{name}: {fmt(p)}  {'交易中' if fresh else '休市/无新数据'}")
 
-        # 关键位：用上次检查之后的 1 分钟K线最高/最低判断
-        if prev and fresh:
-            since = [b for b in bars if b[0] >= prev["t"] - 60] or bars[-1:]
-            hi, lo = max(b[2] for b in since), min(b[3] for b in since)
+        # 关键位：上次价格在线的一边、现在价格到了另一边，才算穿越（用收盘价，不看盘中毛刺）
+        # 同一条线报过一次后先“上锁”：4 小时内不再报，除非价格先离开这条线 1% 以上再回来
+        if fresh:
             for lv in s.get("levels", []):
                 x = lv["price"]
-                if prev["p"] < x <= hi:
-                    alert(f"{tk}|{x}", f"{name} 向上突破 {fmt(x)}（{lv.get('name', '')}），现价 {fmt(p)}")
-                elif prev["p"] > x >= lo:
-                    alert(f"{tk}|{x}", f"{name} 向下跌破 {fmt(x)}（{lv.get('name', '')}），现价 {fmt(p)}")
+                key = f"{tk}|{x}"
+                rec = st["lv"].get(key)
+                if rec and abs(p - x) / x >= REARM_PCT / 100:
+                    rec["away"] = True
+                if not prev:
+                    continue
+                up, dn = prev["p"] < x <= p, prev["p"] > x >= p
+                if not (up or dn):
+                    continue
+                if rec and not rec["away"] and now - rec["t"] < LEVEL_LOCK_H * 3600:
+                    print("同一价位刚报过，跳过:", name, fmt(x))
+                    continue
+                word = "向上突破" if up else "向下跌破"
+                if tg(f"[云端] {name} {word} {fmt(x)}（{lv.get('name', '')}），现价 {fmt(p)}（北京时间 {bj}）") is not False:
+                    st["lv"][key] = {"t": now, "away": False}
 
         # 1 小时急涨急跌
         if fresh:
@@ -123,6 +135,7 @@ def check_once(st):
             st["last"][tk] = {"p": p, "t": t_last}
 
     st["cool"] = {k: v for k, v in st["cool"].items() if now - v < 86400}
+    st["lv"] = {k: v for k, v in st["lv"].items() if now - v["t"] < LEVEL_LOCK_H * 3600}
 
 
 def save_state(st):
