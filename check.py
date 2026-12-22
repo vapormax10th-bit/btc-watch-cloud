@@ -1,8 +1,12 @@
 """云端盯盘（GitHub Actions 上运行，每分钟检查一次）
 - 全部用 Yahoo Finance 公开行情（BTC-USD、ETH-USD、NVDA、ANT、黄金 GC=F）
-- 关键位穿越（每分钟比较收盘价）、1 小时急涨急跌
-- 报警发 Telegram，前面标 [云端]；同一关键位 4 小时内只报一次（价格离开该线 1% 以上再回来才算新信号），急涨急跌 30 分钟内只报一次
-- 每次启动后连续跑约 5.5 小时、每分钟查一次（python3 check.py --loop 330），结束后由工作流自动接上下一轮
+- 提醒线 = config 里手动写的固定线 + 每天自动算的线（日线 EMA7、EMA25、20 日最高、20 日最低）
+- 关键位穿越（每分钟比较收盘价）：同一条线 4 小时内只报一次，价格离开该线 1% 以上再回来才算新信号
+- 1 小时急涨急跌：同一方向 30 分钟内只报一次
+- 15 分钟放量：刚收完的一根 15 分钟K线，成交量超过前 20 根平均的 3 倍就报（美股开盘、收盘那根不算）
+- 静音时段（默认喀麦隆时间 23:00–07:00）：只报急涨急跌，其他提醒攒到早上的每日汇总里
+- 每日汇总（默认喀麦隆时间 08:00）：各品种现价、昨日涨跌、离每条提醒线多远，加上夜里攒下的提醒
+- 每次启动后连续跑约 5.5 小时（python3 check.py --loop 330），结束后由工作流自动接上下一轮
 只用 Python 标准库。TG_TOKEN / TG_CHAT_ID 来自仓库 Secrets。
 """
 import json, os, sys, time, urllib.parse, urllib.request
@@ -21,26 +25,34 @@ def get_json(url):
         return json.loads(r.read().decode("utf-8"))
 
 
-def bars_binance(sym):
-    rows = get_json(f"https://data-api.binance.vision/api/v3/klines?symbol={sym}&interval=1m&limit=90")
-    return [(r[0] // 1000, float(r[1]), float(r[2]), float(r[3]), float(r[4])) for r in rows]
-
-
-def bars_yahoo(sym):
+def yahoo(sym, interval, rng, prepost):
     q = urllib.parse.quote(sym)
-    d = get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{q}?interval=1m&range=1d&includePrePost=true")
+    d = get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{q}?interval={interval}&range={rng}"
+                 f"&includePrePost={'true' if prepost else 'false'}")
     r = d["chart"]["result"][0]
     ts, qt = r.get("timestamp") or [], r["indicators"]["quote"][0]
     out = []
     for i, t in enumerate(ts):
         o, h, l, c = qt["open"][i], qt["high"][i], qt["low"][i], qt["close"][i]
+        v = (qt.get("volume") or [None] * len(ts))[i] or 0
         if None not in (o, h, l, c):
-            out.append((t, o, h, l, c))
-    return out
+            out.append((t, o, h, l, c, v))
+    return out, r.get("meta", {})
+
+
+def bars_1m(sym):
+    return yahoo(sym, "1m", "1d", True)[0]
 
 
 def fmt(p):
     return f"{p:,.1f}" if p >= 1000 else f"{p:,.2f}"
+
+
+def ema(vals, n):
+    k, e = 2 / (n + 1), vals[0]
+    for v in vals[1:]:
+        e = v * k + e * (1 - k)
+    return e
 
 
 def tg(text):
@@ -65,8 +77,85 @@ def load_state():
         st = json.load(open(STATE, encoding="utf-8"))
     except Exception:
         st = {}
-    st.setdefault("last", {}); st.setdefault("cool", {}); st.setdefault("lv", {})
+    for k in ("last", "cool", "lv", "auto", "vol", "queue"):
+        st.setdefault(k, [] if k == "queue" else {})
     return st
+
+
+def daily_info(tk):
+    """日线：昨日涨跌、EMA7/EMA25、20 日最高/最低（只用已经收完的日K线）"""
+    bars, _ = yahoo(tk, "1d", "6mo", False)
+    today = datetime.now(timezone.utc).date()
+    done = [b for b in bars if datetime.fromtimestamp(b[0], timezone.utc).date() < today]
+    closes = [b[4] for b in done]
+    last20 = done[-20:]
+    return {
+        "date": str(today),
+        "close": closes[-1],
+        "chg": (closes[-1] - closes[-2]) / closes[-2] * 100,
+        "levels": [
+            {"price": round(ema(closes, 7), 2), "name": "日线 EMA7（自动）"},
+            {"price": round(ema(closes, 25), 2), "name": "日线 EMA25（自动）"},
+            {"price": max(b[2] for b in last20), "name": "20日最高（自动）"},
+            {"price": min(b[3] for b in last20), "name": "20日最低（自动）"},
+        ],
+    }
+
+
+def all_levels(s, st):
+    lv = list(s.get("levels", []))
+    if s.get("auto_levels", True) and s["ticker"] in st["auto"]:
+        for a in st["auto"][s["ticker"]]["levels"]:  # 和手动线几乎重合（差 0.3% 以内）的自动线就不要了
+            if all(abs(a["price"] - m["price"]) / m["price"] > 0.003 for m in lv):
+                lv.append(a)
+    return lv
+
+
+def check_volume(s, st, send):
+    """15 分钟放量：只在每个 15 分钟刚收完的头 3 分钟里查一次"""
+    tk, name = s["ticker"], s["name"]
+    if int(time.time() // 60) % 15 > 2:
+        return
+    bars, meta = yahoo(tk, "15m", "5d", False)
+    now = time.time()
+    done = [b for b in bars if b[0] + 900 <= now and b[5] > 0]
+    if len(done) < 21:
+        return
+    b, before = done[-1], done[-21:-1]
+    if st["vol"].get(tk) == b[0]:
+        return  # 这根已经查过
+    st["vol"][tk] = b[0]
+    reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+    if meta.get("instrumentType") == "EQUITY" and b[0] in (reg.get("start"), (reg.get("end") or 0) - 900):
+        return  # 美股开盘第一根、收盘最后一根本来就量大，不算
+    if now - b[0] > 45 * 60:
+        return  # 太旧了（休市后的数据）
+    avg = sum(x[5] for x in before) / len(before)
+    if avg > 0 and b[5] >= s.get("volume_x", 3) * avg:
+        chg = (b[4] - b[1]) / b[1] * 100
+        send("vol", f"{name} 15分钟放量：成交量是前20根平均的 {b[5] / avg:.1f} 倍，"
+                    f"这根K线{'收涨' if chg >= 0 else '收跌'} {chg:+.2f}%（{fmt(b[1])} → {fmt(b[4])}）")
+
+
+def daily_summary(cfg, st, local):
+    lines = [f"📋 [云端] 每日汇总 {local:%m-%d}（喀麦隆时间 {local:%H:%M}）"]
+    for s in cfg["symbols"]:
+        tk = s["ticker"]
+        p = st["last"].get(tk, {}).get("p")
+        a = st["auto"].get(tk)
+        if p is None or not a:
+            lines.append(f"\n{s['name']}：暂时取不到数据")
+            continue
+        lines.append(f"\n{s['name']}  {fmt(p)}（上一个交易日 {a['chg']:+.2f}%）")
+        for lv in sorted(all_levels(s, st), key=lambda x: -x["price"]):
+            d = (lv["price"] - p) / p * 100
+            lines.append(f"  {'↑' if d >= 0 else '↓'} {fmt(lv['price'])}  {d:+.1f}%  {lv['name']}")
+    if st["queue"]:
+        lines.append("\n🌙 夜里的提醒：")
+        lines += [f"  · {q}" for q in st["queue"][-20:]]
+        if len(st["queue"]) > 20:
+            lines.append(f"  （还有 {len(st['queue']) - 20} 条更早的没列出）")
+    return "\n".join(lines)
 
 
 def check_once(st):
@@ -74,18 +163,31 @@ def check_once(st):
     now = time.time()
     cool_s = cfg.get("cooldown_minutes", 30) * 60
     bj = datetime.now(timezone(timedelta(hours=8))).strftime("%m-%d %H:%M")
+    local = datetime.now(timezone(timedelta(hours=cfg.get("tz_offset_hours", 1))))
+    q0, q1 = cfg.get("quiet_hours", [23, 7])
+    quiet = (local.hour >= q0 or local.hour < q1) if q0 > q1 else (q0 <= local.hour < q1)
 
-    def alert(key, text):
-        if now - st["cool"].get(key, 0) < cool_s:
-            print("冷却中，跳过:", text)
-            return
-        if tg(f"[云端] {text}（北京时间 {bj}）") is not False:
-            st["cool"][key] = now  # 发送失败就不进冷却，下一分钟还会再试
+    def send(kind, text):
+        """kind=fast 急涨急跌：随时发；其他：静音时段攒起来，早上汇总里一起发"""
+        if quiet and kind != "fast":
+            st["queue"].append(f"{local:%H:%M} {text}")
+            print("静音时段，攒到早上:", text)
+            return True
+        return tg(f"[云端] {text}（北京时间 {bj}）")
 
     for s in cfg["symbols"]:
         name, tk = s["name"], s["ticker"]
+
+        # 每天第一次检查时更新日线数据和自动提醒线
+        if st["auto"].get(tk, {}).get("date") != str(datetime.now(timezone.utc).date()):
+            try:
+                st["auto"][tk] = daily_info(tk)
+                print(f"{name} 自动提醒线:", [fmt(x["price"]) for x in st["auto"][tk]["levels"]])
+            except Exception as e:
+                print(f"{name} 日线取数失败: {e}")
+
         try:
-            bars = bars_binance(tk) if s["source"] == "binance" else bars_yahoo(tk)
+            bars = bars_1m(tk)
         except Exception as e:
             print(f"{name} 取数失败: {e}")
             continue
@@ -102,7 +204,7 @@ def check_once(st):
         # 关键位：上次价格在线的一边、现在价格到了另一边，才算穿越（用收盘价，不看盘中毛刺）
         # 同一条线报过一次后先“上锁”：4 小时内不再报，除非价格先离开这条线 1% 以上再回来
         if fresh:
-            for lv in s.get("levels", []):
+            for lv in all_levels(s, st):
                 x = lv["price"]
                 key = f"{tk}|{x}"
                 rec = st["lv"].get(key)
@@ -117,7 +219,7 @@ def check_once(st):
                     print("同一价位刚报过，跳过:", name, fmt(x))
                     continue
                 word = "向上突破" if up else "向下跌破"
-                if tg(f"[云端] {name} {word} {fmt(x)}（{lv.get('name', '')}），现价 {fmt(p)}（北京时间 {bj}）") is not False:
+                if send("level", f"{name} {word} {fmt(x)}（{lv.get('name', '')}），现价 {fmt(p)}") is not False:
                     st["lv"][key] = {"t": now, "away": False}
 
         # 1 小时急涨急跌
@@ -127,12 +229,27 @@ def check_once(st):
                 p0 = hour[0][1]
                 chg = (p - p0) / p0 * 100
                 th = s.get("fast_move_pct_1h", cfg.get("default_fast_move_pct_1h", 3.0))
-                if abs(chg) >= th:
-                    alert(f"{tk}|fast{'up' if chg > 0 else 'dn'}",
-                          f"{name} 1小时{'急涨' if chg > 0 else '急跌'} {chg:+.2f}%（{fmt(p0)} → {fmt(p)}）")
+                key = f"{tk}|fast{'up' if chg > 0 else 'dn'}"
+                if abs(chg) >= th and now - st["cool"].get(key, 0) >= cool_s:
+                    if send("fast", f"{name} 1小时{'急涨' if chg > 0 else '急跌'} {chg:+.2f}%（{fmt(p0)} → {fmt(p)}）") is not False:
+                        st["cool"][key] = now
+
+        # 15 分钟放量
+        if fresh:
+            try:
+                check_volume(s, st, send)
+            except Exception as e:
+                print(f"{name} 成交量检查失败: {e}")
 
         if fresh or not prev:
             st["last"][tk] = {"p": p, "t": t_last}
+
+    # 每日汇总：到了设定的钟点、今天还没发过，就发
+    today = f"{local:%Y-%m-%d}"
+    if local.hour >= cfg.get("daily_summary_hour", 8) and st.get("summary_date") != today and not quiet:
+        if tg(daily_summary(cfg, st, local)) is not False:
+            st["summary_date"] = today
+            st["queue"] = []
 
     st["cool"] = {k: v for k, v in st["cool"].items() if now - v < 86400}
     st["lv"] = {k: v for k, v in st["lv"].items() if now - v["t"] < LEVEL_LOCK_H * 3600}
@@ -147,6 +264,11 @@ def main():
     minutes = float(sys.argv[sys.argv.index("--loop") + 1]) if "--loop" in sys.argv else 0
     end = time.time() + minutes * 60
     st = load_state()
+    if "--summary-now" in sys.argv:  # 手动测试：马上打印一次每日汇总
+        check_once(st)
+        cfg = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+        print(daily_summary(cfg, st, datetime.now(timezone(timedelta(hours=cfg.get("tz_offset_hours", 1))))))
+        return
     while True:
         start = time.time()
         try:
