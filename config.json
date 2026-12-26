@@ -7,78 +7,61 @@
     7
   ],
   "daily_summary_hour": 8,
-  "_说明": "tz_offset_hours=1 是喀麦隆时间；quiet_hours=[23,7] 表示 23:00 到 07:00 静音（只报急涨急跌）；daily_summary_hour=8 表示早上 8 点发每日汇总。每个品种的 levels 是手动固定线，auto_levels=true 时另外自动加上日线 EMA7/EMA25/20日最高/20日最低；volume_x 是放量倍数。",
+  "volume_alerts": false,
+  "_说明": "tz_offset_hours=1 是喀麦隆时间；quiet_hours=[23,7] 表示 23:00 到 07:00 静音（只报急涨急跌）；daily_summary_hour=8 表示早上 8 点发早报。每个品种：levels 是手动提醒线（dir=down 只报跌破，dir=up 只报突破）；fast_move_pct_1h 是 1 小时急涨急跌阈值；alerts=false 表示盘中不提醒、只进早报；drawdown_line_pct 在早报里显示离 52 周最高点跌 X% 那条线多远；auto_levels=true 会另外自动加日线 EMA7/EMA25/20日高低线；volume_alerts=true 打开 15 分钟放量提醒。",
   "symbols": [
     {
       "name": "BTC",
+      "short": "BTC",
       "source": "yahoo",
       "ticker": "BTC-USD",
-      "fast_move_pct_1h": 3.0,
+      "fast_move_pct_1h": 5,
       "levels": [
         {
           "price": 40800,
-          "name": "12-05 前低 / 模拟抄底观察位"
+          "name": "12-05 前低"
         },
         {
           "price": 51100,
-          "name": "12-09 前高 / 结构突破位"
+          "name": "12-09 前高"
         }
-      ],
-      "auto_levels": true,
-      "volume_x": 3
-    },
-    {
-      "name": "ETH",
-      "source": "yahoo",
-      "ticker": "ETH-USD",
-      "fast_move_pct_1h": 4,
-      "levels": [],
-      "auto_levels": true,
-      "volume_x": 3
-    },
-    {
-      "name": "NVDA（美股）",
-      "source": "yahoo",
-      "ticker": "NVDA",
-      "fast_move_pct_1h": 3,
-      "levels": [],
-      "auto_levels": true,
-      "volume_x": 3
+      ]
     },
     {
       "name": "ANT（美股 Anthropic）",
+      "short": "ANT",
       "source": "yahoo",
       "ticker": "ANT",
-      "fast_move_pct_1h": 3,
+      "fast_move_pct_1h": 5,
       "levels": [
         {
-          "price": 156.0,
-          "name": "历史最高（12-18 盘中 155.99）"
-        },
-        {
-          "price": 147.7,
-          "name": "12-18 尾盘拉升起点 / 回踩位"
-        },
-        {
-          "price": 143.5,
-          "name": "12-18 盘中整理平台"
-        },
-        {
-          "price": 137.5,
-          "name": "12-17 收盘 / 本轮起涨点"
+          "price": 137.85,
+          "name": "12-22 收盘低点",
+          "dir": "down"
         }
-      ],
-      "auto_levels": true,
-      "volume_x": 3
+      ]
+    },
+    {
+      "name": "QQQ（纳指100 ETF）",
+      "short": "QQQ",
+      "source": "yahoo",
+      "ticker": "QQQ",
+      "alerts": false,
+      "drawdown_line_pct": 20
+    },
+    {
+      "name": "NVDA（美股）",
+      "short": "NVDA",
+      "source": "yahoo",
+      "ticker": "NVDA",
+      "alerts": false
     },
     {
       "name": "黄金（COMEX 期货）",
+      "short": "黄金",
       "source": "yahoo",
       "ticker": "GC=F",
-      "fast_move_pct_1h": 1.5,
-      "levels": [],
-      "auto_levels": true,
-      "volume_x": 3
+      "alerts": false
     }
   ]
 }
